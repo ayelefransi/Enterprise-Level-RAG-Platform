@@ -1,4 +1,4 @@
-# Next-Level RAG Platform
+THe Enterpise RAG Platform
 <img width="1536" height="1024" alt="ChatGPT Image Aug 11, 2026, 04_57_11 PM" src="https://github.com/user-attachments/assets/03c7c167-60ec-409e-a08b-da7152706b3c" />
 
 A production-grade, fully-transparent Retrieval-Augmented Generation (RAG) system built to solve the most common failure modes of "naive RAG". It features an advanced modular pipeline, a glassmorphism UI, and a pipeline trace visualizer that shows you exactly what happens under the hood.
