@@ -46,43 +46,6 @@ The compressed context is fed to the LLM alongside the user's query. The generat
 ### 7. Groundedness Checking (Post-Generation)
 As a final step, an NLI (Natural Language Inference) model analyzes the generated answer against the provided context to ensure every claim is fully supported (entailed) by the source documents, flagging unsupported sentences.
 
----
-
-##  Architecture
-
-```mermaid
-graph TD
-    User([User Client]) -->|Query| API[FastAPI Backend]
-    
-    subgraph Ingestion Pipeline
-        Doc([Document]) --> Parser[Layout-Aware Parser]
-        Parser --> Chunker[Semantic Chunker]
-        Chunker -->|Dense Embeddings| VectorDB[(ChromaDB)]
-        Chunker -->|Sparse Tokens| BM25[(BM25 Index)]
-    end
-    
-    subgraph Retrieval Pipeline
-        API --> Retriever[Hybrid Retriever]
-        Retriever -->|Vector Search| VectorDB
-        Retriever -->|Keyword Search| BM25
-        VectorDB --> RRF[Reciprocal Rank Fusion]
-        BM25 --> RRF
-        RRF --> Reranker[Cross-Encoder Reranker]
-        Reranker --> MMR[MMR Diversity Filter]
-        MMR --> Compressor[Context Compressor]
-        Compressor --> Generator[LLM Generator]
-        Generator --> Grounder[Groundedness Checker]
-    end
-    
-    Grounder -->|Response + Pipeline Trace| User
-```
-
-- **Backend**: Python, FastAPI, Uvicorn, ChromaDB, PyMuPDF, Rank-BM25.
-- **Frontend**: React 19, TypeScript, Vite, Zustand (State Management), Framer Motion (Animations).
-- **Styling**: Vanilla CSS utilizing modern CSS variables and a premium glassmorphism aesthetic.
-
----
-
 ##  Setup & Installation
 
 Ensure you have Node.js and Python 3.9+ installed.
