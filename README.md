@@ -1,8 +1,9 @@
 # Next-Level RAG Platform
+<img width="1536" height="1024" alt="ChatGPT Image Aug 11, 2026, 04_57_11 PM" src="https://github.com/user-attachments/assets/03c7c167-60ec-409e-a08b-da7152706b3c" />
 
 A production-grade, fully-transparent Retrieval-Augmented Generation (RAG) system built to solve the most common failure modes of "naive RAG". It features an advanced modular pipeline, a glassmorphism UI, and a pipeline trace visualizer that shows you exactly what happens under the hood.
 
-## 🌟 Key Features
+##  Key Features
 
 - **Pipeline Trace UI**: Every response comes with an interactive trace. See exactly which chunks were retrieved, how they were reranked, which ones were dropped for diversity, and how many tokens were saved through compression.
 - **Advanced Retrieval**: Hybrid search combining dense vector embeddings (ChromaDB) with sparse lexical search (BM25), merged via Reciprocal Rank Fusion (RRF).
@@ -15,7 +16,7 @@ A production-grade, fully-transparent Retrieval-Augmented Generation (RAG) syste
 
 ---
 
-## 🧠 How the RAG System Works
+##  How the RAG System Works
 
 Most RAG implementations rely on a naive approach: *chunk text -> embed -> top-k cosine similarity -> prompt LLM -> answer*. This breaks down quickly in production. 
 
@@ -47,7 +48,7 @@ As a final step, an NLI (Natural Language Inference) model analyzes the generate
 
 ---
 
-## 🏗️ Architecture
+##  Architecture
 
 ```mermaid
 graph TD
@@ -82,7 +83,7 @@ graph TD
 
 ---
 
-## 🚀 Setup & Installation
+##  Setup & Installation
 
 Ensure you have Node.js and Python 3.9+ installed.
 
