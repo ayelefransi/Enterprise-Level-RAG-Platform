@@ -2,69 +2,7 @@
 
 A production-grade, fully-transparent Retrieval-Augmented Generation (RAG) system built to solve the most common failure modes of "naive RAG". It features an advanced modular pipeline, a glassmorphism UI, and a pipeline trace visualizer that shows you exactly what happens under the hood.
 
-## 🤖 Multi-Agent Platform (v2)
-
-The platform now runs questions through a **supervisor-orchestrated LangGraph system of 11 specialized agents**:
-
-- **Agents:** Supervisor, Query Understanding, Planner, Retrieval, Research, Reranking, Context Optimizer, Generation, Verification, Evaluation, Memory.
-- **Communication:** agents exchange typed, validated state, never free-form messages.
-- **Routing:** the supervisor routes each question to one of six workflows:
-
-| Workflow | When | Shape |
-|---|---|---|
-| A Simple | short factual questions | retrieve → rerank → optimize → generate → verify |
-| B Complex research | analytical / high complexity | plan → **parallel** research waves (dependency-aware) → … |
-| C Corrective | medium complexity | retrieve → grade context → re-query loop → … |
-| D Comparative | "compare / contradictions" | one **parallel** branch per document → contradiction detection → report |
-| E Conversational | follow-ups | memory-aware retrieval and generation |
-| F Multi-hop | chained facts | hop → bridge entities → hop → … |
-
-Every answer is **verified claim by claim**. Failed verification loops back to research or regeneration (bounded); claims that are still unsupported are flagged in the answer. Each run is persisted and inspectable in the **Agent Execution Explorer**, including:
-
-- agent sequence, parallel branches, structured inputs/outputs and tool calls,
-- tokens, cost, latency and routing decisions, including why each agent was skipped.
-
-Without LLM API keys the agents fall back to transparent deterministic methods (extractive answers, rule-based classification, lexical verification) and say so.
-
-**Design docs:** [architecture](docs/MULTI_AGENT_ARCHITECTURE.md) · [agents](docs/AGENT_SPECIFICATIONS.md) · [workflows](docs/WORKFLOW_DESIGN.md) · [database](docs/DATABASE_DESIGN.md) · [roadmap & status](docs/IMPLEMENTATION_ROADMAP.md)
-
-### Run it (local dev)
-
-```bash
-cd backend && python -m venv .venv && .venv/Scripts/pip install -r requirements.txt   # Linux/macOS: .venv/bin/pip
-cp .env.example .env            # add at least one LLM key for composed answers
-.venv/Scripts/python -m uvicorn app.main:app --port 8000
-cd frontend && npm install && npm run dev                                             # http://localhost:3000
-```
-
-SQLite and Chroma are used by default. On first start, chunks indexed by v1 are migrated into the default workspace.
-
-### Run it (PostgreSQL + pgvector + Redis)
-
-```bash
-cp backend/.env.example backend/.env && docker compose up --build                     # http://localhost:8080
-```
-
-### Tests
-
-```bash
-cd backend && .venv/Scripts/python -m pytest -q        # 60 tests: agents, tools, tenancy, all six workflows, failure modes
-```
-
-### Key API
-
-- `POST /api/agents/query` and `POST /api/agents/query/stream` (SSE: `agent`, `token`, `final` events)
-- `GET /api/agents/runs/{id}` and `POST /api/agents/runs/{id}/cancel`
-- `GET /api/agents` and `PUT /api/agents/{id}/config`
-- `/api/memory`, `/api/collections`, `/api/retrieval/playground`, `/api/knowledge-graph`, `/api/eval/*`, `/api/analytics/summary`
-
-The original linear pipeline is still available at `POST /api/query` ("Legacy pipeline" toggle in the chat).
-
----
-
-The sections below describe the retrieval building blocks, which the agents use as tools.
-
-## 🌟 Key Features
+##  Key Features
 
 - **Pipeline Trace UI**: Every response comes with an interactive trace. See exactly which chunks were retrieved, how they were reranked, which ones were dropped for diversity, and how many tokens were saved through compression.
 - **Advanced Retrieval**: Hybrid search combining dense vector embeddings (ChromaDB) with sparse lexical search (BM25), merged via Reciprocal Rank Fusion (RRF).
@@ -77,7 +15,7 @@ The sections below describe the retrieval building blocks, which the agents use 
 
 ---
 
-## 🧠 How the RAG System Works
+##  How the RAG System Works
 
 Most RAG implementations rely on a naive approach: *chunk text -> embed -> top-k cosine similarity -> prompt LLM -> answer*. This breaks down quickly in production. 
 
@@ -109,34 +47,7 @@ As a final step, an NLI (Natural Language Inference) model analyzes the generate
 
 ---
 
-## 🏗️ Architecture
-
-```mermaid
-graph TD
-    User([User Client]) -->|Query| API[FastAPI Backend]
-    
-    subgraph Ingestion Pipeline
-        Doc([Document]) --> Parser[Layout-Aware Parser]
-        Parser --> Chunker[Semantic Chunker]
-        Chunker -->|Dense Embeddings| VectorDB[(ChromaDB)]
-        Chunker -->|Sparse Tokens| BM25[(BM25 Index)]
-    end
-    
-    subgraph Retrieval Pipeline
-        API --> Retriever[Hybrid Retriever]
-        Retriever -->|Vector Search| VectorDB
-        Retriever -->|Keyword Search| BM25
-        VectorDB --> RRF[Reciprocal Rank Fusion]
-        BM25 --> RRF
-        RRF --> Reranker[Cross-Encoder Reranker]
-        Reranker --> MMR[MMR Diversity Filter]
-        MMR --> Compressor[Context Compressor]
-        Compressor --> Generator[LLM Generator]
-        Generator --> Grounder[Groundedness Checker]
-    end
-    
-    Grounder -->|Response + Pipeline Trace| User
-```
+##  Architecture
 
 - **Backend**: Python, FastAPI, Uvicorn, ChromaDB, PyMuPDF, Rank-BM25.
 - **Frontend**: React 19, TypeScript, Vite, Zustand (State Management), Framer Motion (Animations).
@@ -144,7 +55,7 @@ graph TD
 
 ---
 
-## 🚀 Setup & Installation
+##  Setup & Installation
 
 Ensure you have Node.js and Python 3.9+ installed.
 
