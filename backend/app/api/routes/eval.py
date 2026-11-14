@@ -1,174 +1,214 @@
-"""Eval API route — evaluation harness for RAG quality metrics."""
+"""Evaluation Center API: datasets, labelled cases, runs through the agent workflows, history.
+
+Metrics are computed by the Evaluation Agent's metric functions; when the
+``ragas`` package is installed, RAGAS faithfulness/answer-relevancy are added
+(they need an LLM configured for RAGAS itself).
+"""
+
+from __future__ import annotations
 
 import logging
 import uuid
-from typing import List, Dict, Any, Optional
-from datetime import datetime
+from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
-from app.models.query import QueryRequest
-from app.core.query_engine import run_pipeline
-from app.providers.router import llm_router
+from app.agents.nodes.evaluation import offline_metrics
+from app.agents.runtime import AgentQueryRequest
+from app.api.deps import RequestContext, get_context, require_role
+from app.config import pipeline_config
+from app.db.models import EvaluationCase, EvaluationDataset, EvaluationResult, EvaluationRun
+from app.db.session import session_scope
+from app.services.retrieval import ToolContext
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/eval", tags=["eval"])
+DEFAULT_DATASET = "default"
 
 
-class EvalPair(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    question: str
-    expected_answer: str
+class CaseIn(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+    expected_answer: str = ""
     expected_sources: List[str] = Field(default_factory=list)
+    relevant_chunk_ids: List[str] = Field(default_factory=list)
+    workflow: Optional[str] = None
 
 
-class EvalResult(BaseModel):
-    pair_id: str
-    question: str
-    generated_answer: str
-    expected_answer: str
-    faithfulness: float = 0.0
-    relevance: float = 0.0
-    recall_at_k: float = 0.0
-    mrr: float = 0.0
-    groundedness: float = 0.0
-    provider_used: str = ""
-    duration_ms: float = 0.0
+class DatasetIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = ""
 
 
-class EvalRun(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
-    config_snapshot: Dict[str, Any] = Field(default_factory=dict)
-    results: List[EvalResult] = Field(default_factory=list)
-    avg_faithfulness: float = 0.0
-    avg_relevance: float = 0.0
-    avg_recall: float = 0.0
-    avg_groundedness: float = 0.0
+def _dataset(s, ctx: RequestContext, dataset_id: Optional[str]) -> EvaluationDataset:
+    if dataset_id:
+        ds = s.get(EvaluationDataset, dataset_id)
+        if ds is None or ds.workspace_id != ctx.workspace_id:
+            raise HTTPException(status_code=404, detail="Dataset not found")
+        return ds
+    ds = s.scalar(select(EvaluationDataset).where(EvaluationDataset.workspace_id == ctx.workspace_id,
+                                                  EvaluationDataset.name == DEFAULT_DATASET))
+    if ds is None:
+        ds = EvaluationDataset(workspace_id=ctx.workspace_id, name=DEFAULT_DATASET)
+        s.add(ds)
+        s.flush()
+    return ds
 
 
-# In-memory storage
-_eval_pairs: List[EvalPair] = []
-_eval_runs: List[EvalRun] = []
+def _case(c: EvaluationCase) -> Dict[str, Any]:
+    return {"id": c.id, "dataset_id": c.dataset_id, "question": c.question, "expected_answer": c.expected_answer,
+            "expected_sources": c.expected_sources, "relevant_chunk_ids": c.relevant_chunk_ids, "workflow": c.workflow}
 
 
-@router.get("/pairs", response_model=List[EvalPair])
-async def get_eval_pairs():
-    return _eval_pairs
+@router.get("/datasets")
+async def datasets(ctx: RequestContext = Depends(get_context)):
+    with session_scope() as s:
+        _dataset(s, ctx, None)
+        rows = s.scalars(select(EvaluationDataset).where(EvaluationDataset.workspace_id == ctx.workspace_id)).all()
+        return [{"id": d.id, "name": d.name, "description": d.description} for d in rows]
 
 
-@router.post("/pairs", response_model=EvalPair)
-async def add_eval_pair(pair: EvalPair):
-    _eval_pairs.append(pair)
-    return pair
+@router.post("/datasets")
+async def create_dataset(body: DatasetIn, ctx: RequestContext = Depends(require_role("editor"))):
+    with session_scope() as s:
+        d = EvaluationDataset(workspace_id=ctx.workspace_id, name=body.name, description=body.description)
+        s.add(d)
+        s.flush()
+        return {"id": d.id, "name": d.name}
 
 
-@router.delete("/pairs/{pair_id}")
-async def delete_eval_pair(pair_id: str):
-    global _eval_pairs
-    _eval_pairs = [p for p in _eval_pairs if p.id != pair_id]
+# --- legacy-compatible "pairs" endpoints (default dataset)
+@router.get("/pairs")
+async def get_pairs(dataset_id: Optional[str] = None, ctx: RequestContext = Depends(get_context)):
+    with session_scope() as s:
+        ds = _dataset(s, ctx, dataset_id)
+        return [_case(c) for c in s.scalars(select(EvaluationCase).where(EvaluationCase.dataset_id == ds.id)
+                                            .order_by(EvaluationCase.created_at)).all()]
+
+
+@router.post("/pairs")
+async def add_pair(body: CaseIn, dataset_id: Optional[str] = None, ctx: RequestContext = Depends(require_role("editor"))):
+    with session_scope() as s:
+        ds = _dataset(s, ctx, dataset_id)
+        c = EvaluationCase(dataset_id=ds.id, **body.model_dump())
+        s.add(c)
+        s.flush()
+        return _case(c)
+
+
+@router.delete("/pairs/{case_id}")
+async def delete_pair(case_id: str, ctx: RequestContext = Depends(require_role("editor"))):
+    with session_scope() as s:
+        c = s.get(EvaluationCase, case_id)
+        if c is None or s.get(EvaluationDataset, c.dataset_id).workspace_id != ctx.workspace_id:
+            raise HTTPException(status_code=404, detail="Case not found")
+        s.delete(c)
     return {"deleted": True}
 
 
-@router.post("/run", response_model=EvalRun)
-async def run_evaluation():
-    """Run the evaluation harness against all Q&A pairs."""
-    from app.config import pipeline_config
+def _ragas(question: str, answer: str, contexts: List[str]) -> Dict[str, Any]:
+    try:
+        from datasets import Dataset  # type: ignore
+        from ragas import evaluate as ragas_evaluate  # type: ignore
+        from ragas.metrics import answer_relevancy, faithfulness  # type: ignore
+    except ImportError:
+        return {}
+    try:
+        res = ragas_evaluate(Dataset.from_dict({"question": [question], "answer": [answer], "contexts": [contexts]}),
+                             metrics=[faithfulness, answer_relevancy])
+        return {f"ragas_{k}": float(v) for k, v in res.items()}
+    except Exception as e:  # noqa: BLE001 — RAGAS needs its own LLM configuration
+        return {"ragas_error": str(e)[:200]}
 
-    run = EvalRun(
-        config_snapshot=pipeline_config.model_dump(),
-    )
 
-    for pair in _eval_pairs:
+@router.post("/run")
+async def run_evaluation(dataset_id: Optional[str] = None, workflow: Optional[str] = None, k: int = 5,
+                         ctx: RequestContext = Depends(require_role("editor"))):
+    from app.api.routes.agents import get_runtime
+    with session_scope() as s:
+        ds = _dataset(s, ctx, dataset_id)
+        cases = [_case(c) for c in s.scalars(select(EvaluationCase).where(EvaluationCase.dataset_id == ds.id)).all()]
+        er = EvaluationRun(workspace_id=ctx.workspace_id, dataset_id=ds.id,
+                           config_snapshot={"pipeline": pipeline_config.model_dump(), "workflow": workflow, "k": k})
+        s.add(er)
+        s.flush()
+        eval_run_id = er.id
+    results = []
+    for c in cases:
+        run_id = str(uuid.uuid4())
+        tctx = ToolContext(ctx.organization_id, ctx.workspace_id, ctx.user_id, ctx.role, run_id=run_id)
         try:
-            request = QueryRequest(query=pair.question)
-            response, trace = await run_pipeline(request, llm_router)
+            final = await get_runtime().run(AgentQueryRequest(query=c["question"], workflow=workflow or c["workflow"]),
+                                            tctx, run_id=run_id)
+        except Exception as e:  # noqa: BLE001
+            results.append({"case_id": c["id"], "question": c["question"], "error": str(e)[:300]})
+            continue
+        ctx_runs = [r for r in final["agent_runs"] if r["agent_id"] == "reranking"]
+        ranked_ids: List[str] = []
+        ranked_docs: List[str] = []
+        for r in final["agent_runs"]:
+            if r["agent_id"] == "context_optimizer":
+                for e in (r.get("output") or {}).get("context", []) or []:
+                    if isinstance(e, dict):
+                        ranked_ids.append(e.get("chunk_id", ""))
+                        ranked_docs.append(e.get("source_doc", ""))
+        if not ranked_ids:
+            ranked_docs = [x["source_doc"] for x in final.get("citations", [])]
+            ranked_ids = [x["chunk_id"] for x in final.get("citations", [])]
+        contexts = [x.get("excerpt", "") for x in final.get("citations", [])]
+        m = offline_metrics(ranked_ids, ranked_docs, c["relevant_chunk_ids"], c["expected_sources"],
+                            final["answer"], c["expected_answer"], final.get("evaluation") or {},
+                            context_texts=contexts, k=k)
+        m.update(_ragas(c["question"], final["answer"], contexts))
+        m.update({"workflow": final.get("workflow"), "run_id": run_id, "rerank_ran": bool(ctx_runs)})
+        results.append({"case_id": c["id"], "question": c["question"], "answer": final["answer"],
+                        "expected_answer": c["expected_answer"], "metrics": m})
+        with session_scope() as s:
+            s.add(EvaluationResult(eval_run_id=eval_run_id, workflow_run_id=run_id, workspace_id=ctx.workspace_id,
+                                   case_id=c["id"], kind="offline", metrics=m))
 
-            # Simple metrics calculation
-            faithfulness = _calculate_faithfulness(
-                response.answer, pair.expected_answer
-            )
-            relevance = _calculate_relevance(
-                response.answer, pair.question
-            )
-            recall = _calculate_recall(
-                [c.source_doc for c in response.citations],
-                pair.expected_sources,
-            )
-
-            result = EvalResult(
-                pair_id=pair.id,
-                question=pair.question,
-                generated_answer=response.answer,
-                expected_answer=pair.expected_answer,
-                faithfulness=faithfulness,
-                relevance=relevance,
-                recall_at_k=recall,
-                groundedness=response.overall_groundedness_score,
-                provider_used=response.provider_used,
-                duration_ms=trace.total_duration_ms or 0,
-            )
-            run.results.append(result)
-
-        except Exception as e:
-            logger.error(f"Eval failed for pair {pair.id}: {e}")
-            run.results.append(EvalResult(
-                pair_id=pair.id,
-                question=pair.question,
-                generated_answer=f"Error: {e}",
-                expected_answer=pair.expected_answer,
-            ))
-
-    # Calculate averages
-    if run.results:
-        run.avg_faithfulness = sum(r.faithfulness for r in run.results) / len(run.results)
-        run.avg_relevance = sum(r.relevance for r in run.results) / len(run.results)
-        run.avg_recall = sum(r.recall_at_k for r in run.results) / len(run.results)
-        run.avg_groundedness = sum(r.groundedness for r in run.results) / len(run.results)
-
-    _eval_runs.append(run)
-    return run
+    def avg(key):
+        vals = [r["metrics"][key] for r in results if "metrics" in r and isinstance(r["metrics"].get(key), (int, float))]
+        return round(sum(vals) / len(vals), 3) if vals else None
+    keys = ["faithfulness", "answer_relevancy", "citation_correctness", "groundedness", "context_precision",
+            f"recall@{k}", "mrr", f"ndcg@{k}", "context_recall", "answer_correctness_token_f1", "latency_ms",
+            "cost_usd"]
+    aggregate = {key: avg(key) for key in keys}
+    aggregate["cases"] = len(cases)
+    aggregate["errors"] = sum(1 for r in results if "error" in r)
+    with session_scope() as s:
+        er = s.get(EvaluationRun, eval_run_id)
+        er.status, er.aggregate = "completed", aggregate
+    return {"id": eval_run_id, "aggregate": aggregate, "results": results}
 
 
-@router.get("/runs", response_model=List[EvalRun])
-async def get_eval_runs():
-    return _eval_runs
+@router.get("/runs")
+async def eval_runs(ctx: RequestContext = Depends(get_context)):
+    with session_scope() as s:
+        rows = s.scalars(select(EvaluationRun).where(EvaluationRun.workspace_id == ctx.workspace_id)
+                         .order_by(EvaluationRun.created_at.desc()).limit(50)).all()
+        return [{"id": r.id, "timestamp": r.created_at.isoformat(), "status": r.status, "aggregate": r.aggregate,
+                 "config_snapshot": r.config_snapshot, "dataset_id": r.dataset_id} for r in rows]
 
 
-@router.get("/runs/{run_id}", response_model=EvalRun)
-async def get_eval_run(run_id: str):
-    for run in _eval_runs:
-        if run.id == run_id:
-            return run
-    return None
+@router.get("/runs/{run_id}")
+async def eval_run(run_id: str, ctx: RequestContext = Depends(get_context)):
+    with session_scope() as s:
+        r = s.get(EvaluationRun, run_id)
+        if r is None or r.workspace_id != ctx.workspace_id:
+            raise HTTPException(status_code=404, detail="Evaluation run not found")
+        res = s.scalars(select(EvaluationResult).where(EvaluationResult.eval_run_id == run_id)).all()
+        return {"id": r.id, "aggregate": r.aggregate, "config_snapshot": r.config_snapshot,
+                "results": [{"case_id": x.case_id, "workflow_run_id": x.workflow_run_id, "metrics": x.metrics}
+                            for x in res]}
 
 
-def _calculate_faithfulness(generated: str, expected: str) -> float:
-    """Simple word-overlap faithfulness metric."""
-    gen_words = set(generated.lower().split())
-    exp_words = set(expected.lower().split())
-    if not exp_words:
-        return 1.0
-    overlap = gen_words & exp_words
-    return round(len(overlap) / len(exp_words), 3)
-
-
-def _calculate_relevance(answer: str, question: str) -> float:
-    """Simple relevance metric based on question term coverage."""
-    q_words = set(question.lower().split()) - {"what", "how", "why", "when", "where", "is", "the", "a"}
-    a_words = set(answer.lower().split())
-    if not q_words:
-        return 1.0
-    coverage = len(q_words & a_words) / len(q_words)
-    return round(min(1.0, coverage), 3)
-
-
-def _calculate_recall(retrieved_sources: List[str], expected_sources: List[str]) -> float:
-    """Recall of expected sources in retrieved results."""
-    if not expected_sources:
-        return 1.0
-    retrieved_set = set(s.lower() for s in retrieved_sources)
-    expected_set = set(s.lower() for s in expected_sources)
-    hits = len(retrieved_set & expected_set)
-    return round(hits / len(expected_set), 3)
+@router.get("/online")
+async def online_history(limit: int = 100, ctx: RequestContext = Depends(get_context)):
+    """Per-request metrics recorded by the Evaluation Agent (historical comparison)."""
+    with session_scope() as s:
+        rows = s.scalars(select(EvaluationResult).where(EvaluationResult.workspace_id == ctx.workspace_id,
+                                                        EvaluationResult.kind == "online")
+                         .order_by(EvaluationResult.created_at.desc()).limit(min(limit, 500))).all()
+        return [{"run_id": r.workflow_run_id, "ts": r.created_at.isoformat(), "metrics": r.metrics} for r in rows]

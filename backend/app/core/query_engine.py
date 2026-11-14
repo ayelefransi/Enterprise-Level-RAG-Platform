@@ -30,6 +30,7 @@ async def run_pipeline(
     request: QueryRequest,
     llm_router=None,
     trace_callback=None,
+    where: Optional[dict] = None,
 ) -> tuple:
     """Execute the full RAG pipeline.
 
@@ -76,7 +77,7 @@ async def run_pipeline(
     # ============================================================
     stages_enabled.append("retrieval")
     try:
-        candidates, retrieval_trace = hybrid_retrieve(query)
+        candidates, retrieval_trace = hybrid_retrieve(query, where=where)
         trace.retrieval = retrieval_trace
 
         if trace_callback:

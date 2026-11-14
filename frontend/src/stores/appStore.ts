@@ -1,5 +1,9 @@
 import { create } from 'zustand';
 import type { Message, DocumentStatus, PipelineTrace, TabId, Language } from '@/types';
+import type { AgentFinal } from '@/types/agents';
+import { setWorkspace } from '@/services/api';
+
+const newId = () => crypto.randomUUID();
 
 interface AppState {
   // Navigation
@@ -41,10 +45,21 @@ interface AppState {
   // Inspector panel
   inspectorOpen: boolean;
   setInspectorOpen: (open: boolean) => void;
+
+  // Multi-agent
+  updateMessage: (id: string, updates: Partial<Message>) => void;
+  explorerRunId: string | null;
+  openRun: (runId: string) => void;
+  agentTrace: AgentFinal | null;
+  setAgentTrace: (t: AgentFinal | null) => void;
+  conversationId: string;
+  newConversation: () => void;
+  workspaceId: string | null;
+  setWorkspaceId: (id: string | null) => void;
 }
 
 export const useAppStore = create<AppState>((set) => ({
-  activeTab: 'chat',
+  activeTab: 'overview',
   setActiveTab: (tab) => set({ activeTab: tab }),
 
   language: 'en',
@@ -74,6 +89,7 @@ export const useAppStore = create<AppState>((set) => ({
   addMessage: (msg) => set((s) => ({ messages: [...s.messages, msg] })),
   clearMessages: () =>
     set({
+      conversationId: newId(),
       messages: [
         {
           id: 'welcome',
@@ -92,8 +108,19 @@ export const useAppStore = create<AppState>((set) => ({
   setError: (error) => set({ error }),
 
   activeTrace: null,
-  setActiveTrace: (activeTrace) => set({ activeTrace, inspectorOpen: !!activeTrace }),
+  setActiveTrace: (activeTrace) => set({ activeTrace, agentTrace: null, inspectorOpen: !!activeTrace }),
 
   inspectorOpen: false,
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+
+  updateMessage: (id, updates) =>
+    set((s) => ({ messages: s.messages.map((m) => (m.id === id ? { ...m, ...updates } : m)) })),
+  explorerRunId: null,
+  openRun: (runId) => set({ explorerRunId: runId, activeTab: 'explorer' }),
+  agentTrace: null,
+  setAgentTrace: (agentTrace) => set({ agentTrace, inspectorOpen: !!agentTrace, activeTrace: null }),
+  conversationId: newId(),
+  newConversation: () => set({ conversationId: newId() }),
+  workspaceId: (() => { try { return localStorage.getItem('rag.workspace'); } catch { return null; } })(),
+  setWorkspaceId: (workspaceId) => { setWorkspace(workspaceId); set({ workspaceId, documents: [] }); },
 }));

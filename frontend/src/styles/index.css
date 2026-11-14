@@ -669,8 +669,10 @@ body {
 
 /* Responsive */
 @media (max-width: 1200px) {
+  /* overlay instead of hiding, so traces stay reachable on smaller screens */
   .inspector-panel {
-    display: none;
+    position: fixed; right: 0; top: 0; bottom: 0; z-index: 45; max-width: 100vw;
+    box-shadow: -12px 0 40px rgba(0,0,0,0.15);
   }
 }
 @media (max-width: 768px) {

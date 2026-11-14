@@ -65,8 +65,26 @@ class AppSettings(BaseSettings):
     sqlite_db_path: str = Field(default="./data/rag_platform.db", alias="SQLITE_DB_PATH")
     bm25_persist_dir: str = Field(default="./data/bm25", alias="BM25_PERSIST_DIR")
 
-    # Embedding
+    # Embedding: "api" (HF Inference), "local" (sentence-transformers), "hashing" (offline, deterministic)
     embedding_mode: str = Field(default="api", alias="EMBEDDING_MODE")
+
+    # Persistence: PostgreSQL in production, SQLite fallback for dev/tests
+    database_url: str = Field(default="sqlite:///./data/rag_platform.db", alias="DATABASE_URL")
+    # Optional Redis for short-term memory + caches (in-process TTL store when unset)
+    redis_url: str = Field(default="", alias="REDIS_URL")
+    # Vector store adapter: "chroma" | "pgvector" | "memory"
+    vector_backend: str = Field(default="chroma", alias="VECTOR_BACKEND")
+
+    # Auth: "dev" (headers / seeded default tenant) or "token" (hashed bearer tokens)
+    auth_mode: str = Field(default="dev", alias="AUTH_MODE")
+    cors_origins: List[str] = Field(
+        default=["http://localhost:3000", "http://localhost:5173", "http://127.0.0.1:3000"],
+        alias="CORS_ORIGINS",
+    )
+
+    # OpenTelemetry: set OTEL_EXPORTER_OTLP_ENDPOINT to export spans
+    otel_endpoint: str = Field(default="", alias="OTEL_EXPORTER_OTLP_ENDPOINT")
+    otel_service_name: str = Field(default="rag-agent-platform", alias="OTEL_SERVICE_NAME")
 
     class Config:
         env_file = ".env"

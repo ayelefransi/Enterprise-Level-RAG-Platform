@@ -57,6 +57,8 @@ class Embedder:
         if not texts:
             return []
 
+        if self.mode == "hashing":
+            return [hashing_embed(t) for t in texts]
         if self.mode == "local":
             return self._embed_local(texts, batch_size, progress_callback)
         else:
@@ -132,9 +134,10 @@ class Embedder:
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError:
+            # Zero vectors would silently poison the dense index (cosine is undefined).
+            # Return nothing so callers index without embeddings / skip dense search.
             logger.error("sentence-transformers not installed, cannot embed locally")
-            # Return zero vectors as fallback
-            return [[0.0] * 1024 for _ in texts]
+            return []
 
         if _local_model is None:
             logger.info(f"Loading local embedding model: {self.model_name}")
@@ -151,6 +154,27 @@ class Embedder:
                 progress_callback(min(i + batch_size, len(texts)), len(texts))
 
         return all_embeddings
+
+
+HASHING_DIM = 384
+
+
+def hashing_embed(text: str, dim: int = HASHING_DIM) -> List[float]:
+    """Deterministic offline embedding (signed feature hashing of unigrams + bigrams).
+
+    Not semantic — it captures lexical overlap only. Used for tests and for
+    fully offline deployments (EMBEDDING_MODE=hashing); reported as such.
+    """
+    import hashlib
+    import re
+    tokens = re.findall(r"\w+", text.lower())
+    feats = tokens + [f"{a}_{b}" for a, b in zip(tokens, tokens[1:])]
+    vec = np.zeros(dim, dtype=np.float32)
+    for f in feats:
+        h = int.from_bytes(hashlib.blake2b(f.encode(), digest_size=8).digest(), "little")
+        vec[h % dim] += 1.0 if (h >> 63) & 1 else -1.0
+    norm = float(np.linalg.norm(vec))
+    return (vec / norm).tolist() if norm > 0 else vec.tolist()
 
 
 # Global embedder instance

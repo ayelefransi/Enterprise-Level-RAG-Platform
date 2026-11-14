@@ -1,12 +1,13 @@
 """Google Gemini provider (generous free tier — primary provider)."""
 
+import json
 import logging
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 import httpx
 
-from app.providers.base import LLMProvider
 from app.config import settings
+from app.providers.base import LLMProvider, ProviderResult, estimate_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -20,69 +21,63 @@ class GeminiProvider(LLMProvider):
         self.base_url = "https://generativelanguage.googleapis.com/v1beta"
         self.is_available = bool(self.api_key)
 
-    async def generate(
-        self,
-        prompt: str,
-        user_message: str = "",
-        max_tokens: int = 2048,
-        temperature: float = 0.3,
-        stream: bool = False,
-    ) -> str:
-        if not self.api_key:
-            raise ValueError("Gemini API key not configured")
-
-        url = f"{self.base_url}/models/{self.model}:generateContent?key={self.api_key}"
-
-        contents = []
-        if user_message:
-            contents = [
-                {"role": "user", "parts": [{"text": prompt + "\n\n" + user_message}]}
-            ]
-        else:
-            contents = [
-                {"role": "user", "parts": [{"text": prompt}]}
-            ]
-
-        payload = {
-            "contents": contents,
-            "generationConfig": {
-                "temperature": temperature,
-                "maxOutputTokens": max_tokens,
-            },
+    def _payload(self, prompt, user_message, max_tokens, temperature):
+        text = prompt + ("\n\n" + user_message if user_message else "")
+        return {
+            "contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens},
         }
 
+    def _headers(self):
+        # key in a header, not the URL, so it never lands in access logs
+        return {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+
+    @staticmethod
+    def _text(data: dict) -> str:
+        try:
+            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            return "".join(p.get("text", "") for p in parts)
+        except (IndexError, AttributeError):
+            return ""
+
+    async def generate_detailed(self, prompt, user_message="", max_tokens=2048, temperature=0.3,
+                                model: Optional[str] = None, timeout: float = 60.0) -> ProviderResult:
+        if not self.api_key:
+            raise ValueError("Gemini API key not configured")
+        model = model or self.model
         async with httpx.AsyncClient() as client:
             response = await client.post(
-                url,
-                json=payload,
-                timeout=60.0,
+                f"{self.base_url}/models/{model}:generateContent", headers=self._headers(),
+                json=self._payload(prompt, user_message, max_tokens, temperature), timeout=timeout,
             )
             response.raise_for_status()
             data = response.json()
+        text = self._text(data)
+        usage = data.get("usageMetadata") or {}
+        return ProviderResult(
+            text=text, model=model,
+            input_tokens=int(usage.get("promptTokenCount") or estimate_tokens(prompt + user_message)),
+            output_tokens=int(usage.get("candidatesTokenCount") or estimate_tokens(text)),
+            usage_reported=bool(usage),
+        )
 
-        # Extract text from response
-        try:
-            candidates = data.get("candidates", [])
-            if candidates:
-                parts = candidates[0].get("content", {}).get("parts", [])
-                if parts:
-                    return parts[0].get("text", "")
-        except (KeyError, IndexError) as e:
-            logger.error(f"Gemini response parsing error: {e}")
-
-        return ""
-
-    async def test_connection(self) -> bool:
-        try:
-            result = await self.generate("Say 'ok'", max_tokens=10, temperature=0)
-            return bool(result)
-        except Exception as e:
-            logger.error(f"Gemini connection test failed: {e}")
-            return False
-
-    def get_model_name(self) -> str:
-        return self.model
-
-    def update_key(self, key: str):
-        self.api_key = key
-        self.is_available = bool(key)
+    async def stream(self, prompt, user_message="", max_tokens=2048, temperature=0.3,
+                     model: Optional[str] = None, timeout: float = 120.0) -> AsyncIterator[str]:
+        if not self.api_key:
+            raise ValueError("Gemini API key not configured")
+        model = model or self.model
+        async with httpx.AsyncClient() as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/models/{model}:streamGenerateContent?alt=sse",
+                headers=self._headers(), json=self._payload(prompt, user_message, max_tokens, temperature),
+                timeout=timeout,
+            ) as response:
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    if line.startswith("data:"):
+                        try:
+                            delta = self._text(json.loads(line[5:]))
+                        except ValueError:
+                            continue
+                        if delta:
+                            yield delta

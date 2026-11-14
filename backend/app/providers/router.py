@@ -7,6 +7,9 @@ handled each request for transparency in the UI.
 
 import logging
 import asyncio
+from dataclasses import dataclass, field
+
+import httpx
 from typing import List, Optional, Tuple, Dict
 
 from app.providers.base import LLMProvider
@@ -17,6 +20,37 @@ from app.providers.huggingface import HuggingFaceProvider
 from app.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class RouterResult:
+    text: str
+    provider: str
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    usage_reported: bool = False
+    attempts: List[Dict[str, str]] = field(default_factory=list)
+
+
+class NoProviderError(ValueError):
+    """No provider has an API key configured."""
+
+
+class ProviderUnavailableError(ValueError):
+    """Every configured provider failed."""
+
+    def __init__(self, message: str, attempts: Optional[List[Dict[str, str]]] = None):
+        super().__init__(message)
+        self.attempts = attempts or []
+
+
+def _is_retryable(e: Exception) -> bool:
+    if isinstance(e, (asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError)):
+        return True
+    if isinstance(e, httpx.HTTPStatusError):
+        return e.response.status_code == 429 or e.response.status_code >= 500
+    return False
 
 
 class LLMRouter:
@@ -55,6 +89,102 @@ class LLMRouter:
             if name in self._providers and self._providers[name].is_available
         ]
 
+    def register_provider(self, name: str, provider: LLMProvider, first: bool = False):
+        """Add/replace a provider (used by tests and custom deployments)."""
+        self._providers[name] = provider
+        if name not in self._priority:
+            self._priority.insert(0, name) if first else self._priority.append(name)
+
+    def _order(self, preferred_provider: Optional[str]) -> List[str]:
+        order: List[str] = []
+        if preferred_provider and preferred_provider in self._providers:
+            if self._providers[preferred_provider].is_available:
+                order.append(preferred_provider)
+        for name in self._priority:
+            if name not in order and name in self._providers and self._providers[name].is_available:
+                order.append(name)
+        return order
+
+    async def generate_detailed(
+        self,
+        prompt: str,
+        user_message: str = "",
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+        preferred_provider: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: float = 60.0,
+        max_retries: int = 2,
+    ) -> RouterResult:
+        """Generate with per-provider retry (exponential backoff on 429/5xx/timeouts)
+        and fallback to the next provider. ``model`` only applies to the preferred provider."""
+        order = self._order(preferred_provider)
+        if not order:
+            raise NoProviderError(
+                "No LLM providers available. Please configure at least one API key "
+                "(Gemini, Groq, OpenRouter, or HuggingFace) in Settings."
+            )
+        attempts: List[Dict[str, str]] = []
+        for provider_name in order:
+            provider = self._providers[provider_name]
+            use_model = model if provider_name == preferred_provider else None
+            for attempt in range(max_retries + 1):
+                try:
+                    res = await asyncio.wait_for(
+                        provider.generate_detailed(prompt, user_message, max_tokens, temperature,
+                                                   model=use_model, timeout=timeout),
+                        timeout=timeout + 5,
+                    )
+                    if not res.text:
+                        attempts.append({"provider": provider_name, "error": "empty response"})
+                        break
+                    return RouterResult(
+                        text=res.text, provider=provider_name, model=res.model,
+                        input_tokens=res.input_tokens, output_tokens=res.output_tokens,
+                        usage_reported=res.usage_reported, attempts=attempts,
+                    )
+                except Exception as e:  # noqa: BLE001 — provider errors are heterogeneous
+                    err = str(e) or e.__class__.__name__
+                    attempts.append({"provider": provider_name, "error": err[:300]})
+                    if _is_retryable(e) and attempt < max_retries:
+                        await asyncio.sleep(min(8.0, 0.5 * (2 ** attempt)))
+                        continue
+                    logger.warning(f"Provider {provider_name} failed: {err[:200]}")
+                    break
+        raise ProviderUnavailableError(f"All providers failed. Tried: {', '.join(order)}", attempts)
+
+    async def stream(
+        self,
+        prompt: str,
+        user_message: str = "",
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+        preferred_provider: Optional[str] = None,
+        model: Optional[str] = None,
+        timeout: float = 120.0,
+    ):
+        """Yield (provider, model, delta). Falls back only if a provider fails before its first token."""
+        order = self._order(preferred_provider)
+        if not order:
+            raise NoProviderError("No LLM providers available.")
+        attempts = []
+        for provider_name in order:
+            provider = self._providers[provider_name]
+            use_model = (model if provider_name == preferred_provider else None) or provider.get_model_name()
+            started = False
+            try:
+                async for delta in provider.stream(prompt, user_message, max_tokens, temperature,
+                                                   model=use_model, timeout=timeout):
+                    started = True
+                    yield provider_name, use_model, delta
+                if started:
+                    return
+            except Exception as e:  # noqa: BLE001
+                attempts.append({"provider": provider_name, "error": str(e)[:300]})
+                if started:
+                    raise
+        raise ProviderUnavailableError("All providers failed to stream", attempts)
+
     async def generate(
         self,
         prompt: str,
@@ -63,63 +193,9 @@ class LLMRouter:
         temperature: float = 0.3,
         preferred_provider: Optional[str] = None,
     ) -> Tuple[str, str, str]:
-        """Generate with automatic fallback.
-
-        Returns:
-            (response_text, provider_name, model_name)
-        """
-        # Build ordered provider list
-        order = []
-        if preferred_provider and preferred_provider in self._providers:
-            if self._providers[preferred_provider].is_available:
-                order.append(preferred_provider)
-
-        for name in self._priority:
-            if name not in order and name in self._providers and self._providers[name].is_available:
-                order.append(name)
-
-        if not order:
-            raise ValueError(
-                "No LLM providers available. Please configure at least one API key "
-                "(Gemini, Groq, OpenRouter, or HuggingFace) in Settings."
-            )
-
-        last_error = None
-
-        for provider_name in order:
-            provider = self._providers[provider_name]
-            try:
-                logger.info(f"Trying provider: {provider_name} ({provider.get_model_name()})")
-                result = await provider.generate(
-                    prompt=prompt,
-                    user_message=user_message,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                )
-
-                if result:
-                    logger.info(f"Success with provider: {provider_name}")
-                    return result, provider_name, provider.get_model_name()
-                else:
-                    logger.warning(f"Empty response from {provider_name}, trying next")
-                    continue
-
-            except Exception as e:
-                error_str = str(e)
-                last_error = e
-                logger.warning(f"Provider {provider_name} failed: {error_str}")
-
-                # Check for rate limit
-                if "429" in error_str or "rate" in error_str.lower():
-                    logger.info(f"Rate limited on {provider_name}, falling back")
-                    # Brief pause before trying next provider
-                    await asyncio.sleep(0.5)
-                continue
-
-        raise ValueError(
-            f"All providers failed. Last error: {last_error}. "
-            f"Tried: {', '.join(order)}"
-        )
+        """Legacy contract: returns (response_text, provider_name, model_name)."""
+        res = await self.generate_detailed(prompt, user_message, max_tokens, temperature, preferred_provider)
+        return res.text, res.provider, res.model
 
     async def test_all_providers(self) -> Dict[str, bool]:
         """Test connectivity for all configured providers."""

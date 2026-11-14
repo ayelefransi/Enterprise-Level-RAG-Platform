@@ -102,6 +102,9 @@ JSON array:"""
 
     try:
         result = await llm_provider.generate(prompt, max_tokens=1000, temperature=0)
+        # LLMRouter.generate returns (text, provider, model); a bare provider returns text.
+        if isinstance(result, tuple):
+            result = result[0]
 
         # Parse JSON from response
         import json
@@ -124,10 +127,11 @@ JSON array:"""
     # Fill in any missing sentences
     for i, sentence in enumerate(sentences):
         if not any(v.sentence == sentence for v in verdicts):
+            # Not verified is not the same as supported — never report it as such.
             verdicts.append(GroundednessVerdict(
                 sentence=sentence,
-                verdict="supported",
-                confidence=0.5,
+                verdict="partial",
+                confidence=0.0,
                 explanation="Could not verify",
             ))
 

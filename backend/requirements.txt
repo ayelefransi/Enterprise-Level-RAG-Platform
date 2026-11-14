@@ -1,18 +1,44 @@
+# --- API
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
 websockets>=13.0
-chromadb>=0.5.0
-rank-bm25>=0.2.2
-sentence-transformers>=3.0.0
-PyMuPDF>=1.24.0
-python-docx>=1.1.0
-beautifulsoup4>=4.12.0
 httpx>=0.27.0
 pydantic>=2.7.0
 pydantic-settings>=2.3.0
 python-dotenv>=1.0.0
+aiofiles>=24.1.0
+
+# --- Agents / orchestration
+langgraph>=0.2.60
+langchain-core>=0.3
+
+# --- Retrieval
+chromadb>=0.5.0
+rank-bm25>=0.2.2
 numpy>=1.26.0
 scikit-learn>=1.5.0
+PyMuPDF>=1.24.0
+python-docx>=1.1.0
+beautifulsoup4>=4.12.0
+
+# --- Persistence
+SQLAlchemy>=2.0.30
+alembic>=1.13
+psycopg[binary]>=3.1     # PostgreSQL driver (DATABASE_URL=postgresql+psycopg://...)
+pgvector>=0.3            # VECTOR_BACKEND=pgvector
+redis>=5.0               # optional: REDIS_URL for short-term memory + caches
 aiosqlite>=0.20.0
-aiofiles>=24.1.0
+
+# --- Observability
+opentelemetry-api>=1.25
+opentelemetry-sdk>=1.25
+
+# --- Optional (install for model-backed scoring / exporters / RAGAS)
+# sentence-transformers>=3.0.0          # local bge embeddings, cross-encoder reranker, NLI verifier
+# opentelemetry-exporter-otlp>=1.25     # OTLP span export
+# ragas>=0.2  datasets>=2.19            # RAGAS metrics in the Evaluation Center
+
+# --- Tests
+pytest>=8.0
+pytest-asyncio>=0.23

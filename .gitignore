@@ -64,3 +64,8 @@ data/
 *.njsproj
 *.sln
 *.sw?
+
+# Local virtualenvs / tool state
+.venv/
+!.env.example
+.pytest_cache/

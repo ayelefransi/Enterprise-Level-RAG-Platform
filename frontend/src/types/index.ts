@@ -161,6 +161,8 @@ export interface Message {
   provider_used?: string;
   trace_id?: string;
   trace?: PipelineTrace;
+  agent?: import('./agents').AgentFinal;
+  streaming?: boolean;
 }
 
 export interface PipelineConfig {
@@ -218,4 +220,6 @@ export interface EvalRun {
   avg_groundedness: number;
 }
 
-export type TabId = 'chat' | 'documents' | 'eval' | 'settings';
+export type TabId =
+  | 'overview' | 'chat' | 'studio' | 'explorer' | 'documents' | 'collections' | 'playground'
+  | 'research' | 'graph' | 'eval' | 'analytics' | 'settings';

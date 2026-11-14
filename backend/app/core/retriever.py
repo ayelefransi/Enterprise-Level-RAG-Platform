@@ -21,6 +21,7 @@ def hybrid_retrieve(
     dense_top_k: Optional[int] = None,
     sparse_top_k: Optional[int] = None,
     rrf_k: Optional[int] = None,
+    where: Optional[dict] = None,
 ) -> Tuple[List[ScoredChunk], RetrievalTrace]:
     """Run hybrid retrieval and return scored chunks + trace.
 
@@ -44,7 +45,8 @@ def hybrid_retrieve(
     if pipeline_config.hybrid_search_enabled:
         try:
             query_embedding = embedder.embed_query(query)
-            raw_dense = hybrid_index.search_dense(query_embedding, top_k=dense_top_k)
+            raw_dense = hybrid_index.search_dense(query_embedding or None, top_k=dense_top_k,
+                                                  where=where, query_text=query)
 
             for chunk_id, score, text, metadata in raw_dense:
                 dense_results.append(ScoredChunk(
@@ -68,7 +70,7 @@ def hybrid_retrieve(
     # --- Sparse (BM25) search ---
     sparse_results: List[ScoredChunk] = []
     try:
-        raw_sparse = hybrid_index.search_sparse(query, top_k=sparse_top_k)
+        raw_sparse = hybrid_index.search_sparse(query, top_k=sparse_top_k, where=where)
 
         for chunk_id, score, text, metadata in raw_sparse:
             sparse_results.append(ScoredChunk(
