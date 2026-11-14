@@ -1,4 +1,5 @@
-# Next-Level RAG Platform
+THe Enterpise RAG Platform
+<img width="1536" height="1024" alt="ChatGPT Image Aug 11, 2026, 04_57_11 PM" src="https://github.com/user-attachments/assets/03c7c167-60ec-409e-a08b-da7152706b3c" />
 
 A production-grade, fully-transparent Retrieval-Augmented Generation (RAG) system built to solve the most common failure modes of "naive RAG". It features an advanced modular pipeline, a glassmorphism UI, and a pipeline trace visualizer that shows you exactly what happens under the hood.
 
@@ -45,6 +46,7 @@ The compressed context is fed to the LLM alongside the user's query. The generat
 ### 7. Groundedness Checking (Post-Generation)
 As a final step, an NLI (Natural Language Inference) model analyzes the generated answer against the provided context to ensure every claim is fully supported (entailed) by the source documents, flagging unsupported sentences.
 
+<<<<<<< HEAD
 ---
 
 ##  Architecture
@@ -55,6 +57,8 @@ As a final step, an NLI (Natural Language Inference) model analyzes the generate
 
 ---
 
+=======
+>>>>>>> 630693a80c4a84ee240a68ef4be140742d84e59d
 ##  Setup & Installation
 
 Ensure you have Node.js and Python 3.9+ installed.
